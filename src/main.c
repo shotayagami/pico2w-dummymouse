@@ -6,6 +6,8 @@
 #include "dummymouse.h"
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
+#include "usb_mouse.h"
+
 
 #ifndef REPORT_INTERVAL_MS
 #define REPORT_INTERVAL_MS (60u * 1000u)
@@ -14,6 +16,7 @@
 #define STATUS_LED_PIN 15
 #define CONTROL_BUTTON_PIN 14
 #define PILOT_LED_PIN 16
+#define USB_MODE_LED_PIN 17
 #define BUTTON_DEBOUNCE_MS 40u
 #define STATUS_FAST_BLINK_INTERVAL_MS 250u
 #define STATUS_FAST_BLINK_DURATION_MS 125u
@@ -46,6 +49,9 @@ static bool mouse_paused;
 static bool button_last_reading;
 static bool button_stable_reading;
 static uint32_t button_last_change_ms;
+static bool usb_mouse_active;
+static uint32_t usb_next_report_ms;
+
 
 static const uint8_t advertising_data[] = {
     0x02, BLUETOOTH_DATA_TYPE_FLAGS, 0x06,
@@ -150,8 +156,30 @@ static void update_status_led(void) {
         } else {
             led_on = (now % STATUS_FAST_BLINK_INTERVAL_MS) < STATUS_FAST_BLINK_DURATION_MS;
         }
+    } else if (!mouse_paused && usb_mouse_active && usb_mouse_ready()) {
+        led_on = (now % STATUS_SLOW_BLINK_INTERVAL_MS) < STATUS_SLOW_BLINK_DURATION_MS;
     }
     gpio_put(STATUS_LED_PIN, led_on);
+    gpio_put(USB_MODE_LED_PIN, usb_mouse_ready());
+}
+
+static void update_usb_mouse(void) {
+    const bool should_be_active = connection_handle == HCI_CON_HANDLE_INVALID;
+    if (usb_mouse_active != should_be_active) {
+        usb_mouse_active = should_be_active;
+        usb_next_report_ms = to_ms_since_boot(get_absolute_time()) + REPORT_INTERVAL_MS;
+        usb_mouse_set_ble_active(!should_be_active);
+    }
+    if (!usb_mouse_active || mouse_paused || !usb_mouse_ready()) return;
+
+    const uint32_t now = to_ms_since_boot(get_absolute_time());
+    if ((int32_t)(now - usb_next_report_ms) < 0) return;
+    const mouse_direction_t direction = mouse_directions[next_direction];
+    if (usb_mouse_send(direction.dx, direction.dy)) {
+        printf("USB HID mouse report sent; dx=%d, dy=%d.\n", direction.dx, direction.dy);
+        next_direction = (uint8_t)((next_direction + 1) % (sizeof(mouse_directions) / sizeof(mouse_directions[0])));
+        usb_next_report_ms = now + REPORT_INTERVAL_MS;
+    }
 }
 
 static void mouse_timer_handler(btstack_timer_source_t *timer) {
@@ -209,6 +237,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel,
                 hci_subevent_le_connection_complete_get_status(packet) == ERROR_CODE_SUCCESS) {
                 connection_handle = hci_subevent_le_connection_complete_get_connection_handle(packet);
                 gap_advertisements_enable(0);
+                update_usb_mouse();
                 printf("Bluetooth connected; handle=0x%04x, waiting for HID input subscription.\n",
                        connection_handle);
             }
@@ -220,6 +249,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel,
             notifications_enabled = false;
             can_send_now = false;
             mouse_report_pending = false;
+            update_usb_mouse();
             start_advertising();
             printf("Bluetooth disconnected; advertising again.\n");
             break;
@@ -271,6 +301,9 @@ int main(void) {
     gpio_init(PILOT_LED_PIN);
     gpio_set_dir(PILOT_LED_PIN, GPIO_OUT);
     gpio_put(PILOT_LED_PIN, true);
+    gpio_init(USB_MODE_LED_PIN);
+    gpio_set_dir(USB_MODE_LED_PIN, GPIO_OUT);
+    gpio_put(USB_MODE_LED_PIN, false);
     sleep_ms(1500);
     printf("Starting DummyMouse on Pico 2 W.\n");
 
@@ -309,7 +342,9 @@ int main(void) {
 
     while (true) {
         cyw43_arch_poll();
+        usb_mouse_task();
         poll_control_button();
+        update_usb_mouse();
         update_status_led();
         tight_loop_contents();
     }
