@@ -36,17 +36,18 @@ if(DUMMYMOUSE_RUST)
         VERBATIM
     )
     add_custom_target(dummymouse_rust_build DEPENDS ${RUST_ELF})
-    add_executable(dummymouse src/rust_main.c ${RUST_ELF})
+    add_executable(dummymouse src/rust_main.c src/usb_mouse.c src/usb_descriptors.c ${RUST_ELF})
     add_dependencies(dummymouse dummymouse_rust_build)
     set_source_files_properties(${RUST_ELF} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
     target_link_libraries(dummymouse PRIVATE ${RUST_ELF})
 else()
-    add_executable(dummymouse src/main.c)
+    add_executable(dummymouse src/main.c src/usb_mouse.c src/usb_descriptors.c)
 endif()
 target_include_directories(dummymouse PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
 target_compile_definitions(dummymouse PRIVATE REPORT_INTERVAL_MS=${DUMMYMOUSE_REPORT_INTERVAL_MS})
 target_link_libraries(dummymouse PRIVATE
     pico_stdlib
+    tinyusb_device
     pico_btstack_ble
     pico_btstack_cyw43
     pico_cyw43_arch_none
@@ -54,4 +55,9 @@ target_link_libraries(dummymouse PRIVATE
 pico_btstack_make_gatt_header(dummymouse PRIVATE ${CMAKE_CURRENT_LIST_DIR}/dummymouse.gatt)
 pico_enable_stdio_usb(dummymouse 1)
 pico_enable_stdio_uart(dummymouse 0)
+target_compile_definitions(dummymouse PRIVATE
+    PICO_STDIO_USB_ENABLE_RESET_VIA_VENDOR_INTERFACE=0
+    PICO_STDIO_USB_ENABLE_TINYUSB_INIT=1
+    PICO_STDIO_USB_ENABLE_IRQ_BACKGROUND_TASK=0
+)
 pico_add_extra_outputs(dummymouse)

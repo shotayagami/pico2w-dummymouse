@@ -7,3 +7,4 @@
 *.hex
 *.uf2
 /.vscode/
+/rust/target/
