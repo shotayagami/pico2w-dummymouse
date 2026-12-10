@@ -28,6 +28,7 @@ const BUTTON_DEBOUNCE_MS: u32 = 40;
 const STATUS_LED_PIN: u32 = 15;
 const CONTROL_BUTTON_PIN: u32 = 14;
 const PILOT_LED_PIN: u32 = 16;
+const USB_MODE_LED_PIN: u32 = 17;
 
 #[repr(C)]
 struct TimerSource {
@@ -93,6 +94,9 @@ static mut REPORT_PENDING: bool = false;
 static mut BUTTON_LAST: bool = false;
 static mut BUTTON_STABLE: bool = false;
 static mut BUTTON_CHANGED_AT: u32 = 0;
+static mut USB_ACTIVE: bool = true;
+static mut USB_NEXT_DIRECTION: usize = 0;
+static mut USB_NEXT_REPORT: u32 = 0;
 
 unsafe fn log(message: &'static [u8], a: u32, b: u32) {
     dm_log(message.as_ptr().cast(), a as i32, b as i32, 0);
@@ -257,12 +261,14 @@ unsafe fn poll_button() {
 
 unsafe fn update_led() {
     let now = dm_now_ms();
+    let ble_connected = CONNECTION != INVALID_HANDLE;
+    let usb_active = dm_usb_hid_ready();
+    dm_gpio_put(USB_MODE_LED_PIN, usb_active);
     let on = !PAUSED
-        && CONNECTION != INVALID_HANDLE
-        && if NOTIFICATIONS {
-            now % 2000 < 100
+        && if ble_connected {
+            if NOTIFICATIONS { now % 2000 < 100 } else { now % 250 < 125 }
         } else {
-            now % 250 < 125
+            usb_active && now % 2000 < 100
         };
     dm_gpio_put(STATUS_LED_PIN, on);
 }
@@ -271,6 +277,7 @@ unsafe fn update_led() {
 pub unsafe extern "C" fn rust_app_init() -> i32 {
     dm_stdio_init();
     dm_init_gpio(PILOT_LED_PIN, true, true, false);
+    dm_init_gpio(USB_MODE_LED_PIN, true, false, false);
     dm_init_gpio(STATUS_LED_PIN, true, false, false);
     dm_init_gpio(CONTROL_BUTTON_PIN, false, false, true);
     BUTTON_LAST = !dm_gpio_get(CONTROL_BUTTON_PIN);
@@ -289,5 +296,23 @@ pub unsafe extern "C" fn rust_app_init() -> i32 {
 pub unsafe extern "C" fn rust_app_poll() {
     dm_poll();
     poll_button();
+    let active = dm_usb_hid_ready();
+    if active != USB_ACTIVE {
+        USB_ACTIVE = active;
+        USB_NEXT_REPORT = dm_now_ms().wrapping_add(REPORT_INTERVAL_MS);
+        log(if active { b"USB mouse active.\0" } else { b"USB mouse standby.\0" }, 0, 0);
+    }
+    if active && !PAUSED && dm_now_ms().wrapping_sub(USB_NEXT_REPORT) < 0x8000_0000 {
+        let d = DIRECTIONS[USB_NEXT_DIRECTION];
+        if dm_usb_send_mouse(d.dx, d.dy) {
+            USB_NEXT_DIRECTION = (USB_NEXT_DIRECTION + 1) % DIRECTIONS.len();
+            USB_NEXT_REPORT = dm_now_ms().wrapping_add(REPORT_INTERVAL_MS);
+        }
+    }
     update_led();
+}
+
+extern "C" {
+    fn dm_usb_hid_ready() -> bool;
+    fn dm_usb_send_mouse(dx: i8, dy: i8) -> bool;
 }

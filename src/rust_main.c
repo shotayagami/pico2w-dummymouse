@@ -6,12 +6,14 @@
 #include "dummymouse.h"
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
+#include "usb_mouse.h"
 
 typedef btstack_timer_source_t rust_timer_source_t;
 
 static btstack_packet_callback_registration_t hci_registration;
 static btstack_packet_callback_registration_t sm_registration;
 static void (*rust_packet_handler)(uint8_t, uint16_t, uint8_t *, uint16_t);
+static bool mouse_paused;
 
 extern int rust_app_init(void);
 extern void rust_app_poll(void);
@@ -30,7 +32,7 @@ void dm_init_gpio(uint32_t pin, bool output, bool high, bool pull_up) {
 bool dm_gpio_get(uint32_t pin) { return gpio_get(pin); }
 void dm_gpio_put(uint32_t pin, bool high) { gpio_put(pin, high); }
 int dm_cyw43_init(void) { return cyw43_arch_init(); }
-void dm_poll(void) { cyw43_arch_poll(); tight_loop_contents(); }
+void dm_poll(void) { cyw43_arch_poll(); usb_mouse_task(); tight_loop_contents(); }
 uint32_t dm_now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 void dm_log(const char *format, int32_t a, int32_t b, int32_t c) {
     printf(format, a, b, c);
@@ -73,6 +75,10 @@ uint16_t dm_event_handle(const uint8_t *p) {
 bool dm_event_hids_enabled(const uint8_t *p) { return hids_subevent_input_report_enable_get_enable(p); }
 
 static void bridge_packet_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t size) {
+    if (type == HCI_EVENT_PACKET && hci_event_packet_get_type(packet) == HCI_EVENT_LE_META &&
+        hci_event_le_meta_get_subevent_code(packet) == HCI_SUBEVENT_LE_CONNECTION_COMPLETE &&
+        hci_subevent_le_connection_complete_get_status(packet) == ERROR_CODE_SUCCESS) { mouse_paused = true; usb_mouse_set_ble_active(true); }
+    if (type == HCI_EVENT_PACKET && hci_event_packet_get_type(packet) == HCI_EVENT_DISCONNECTION_COMPLETE) { mouse_paused = false; usb_mouse_set_ble_active(false); }
     if (rust_packet_handler) rust_packet_handler(type, channel, packet, size);
 }
 void dm_register_handlers(void (*callback)(uint8_t, uint16_t, uint8_t *, uint16_t),
@@ -116,6 +122,8 @@ void dm_advertise(void) {
     printf("Advertising as DummyMouse; pair from the host Bluetooth settings.\n");
 }
 void dm_stop_advertising(void) { gap_advertisements_enable(0); }
+bool dm_usb_hid_ready(void) { return usb_mouse_ready(); }
+bool dm_usb_send_mouse(int8_t dx, int8_t dy) { return usb_mouse_send(dx, dy); }
 int main(void) {
     if (rust_app_init() != 0) return 1;
     while (true) rust_app_poll();

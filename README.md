@@ -11,10 +11,12 @@ A small Bluetooth Low Energy (BLE) HID mouse for the Raspberry Pi Pico 2 W. It s
 - Sends a one-pixel relative movement in the order up, down, left, right, then repeats.
 - Accepts Just Works pairing and stores bond data in flash.
 - Supports one active Bluetooth connection at a time.
-- Reports connection, notification, and send status over USB CDC.
+- Acts as a USB HID mouse whenever BLE is disconnected, sending the same movement reports over USB. A BLE connection takes over; USB mouse reports resume after BLE disconnects.
+- Reports connection, notification, and send status over USB CDC. USB enumerates as a CDC serial + HID mouse composite device.
 - A button on GP14 pauses and resumes mouse movement while keeping the BLE connection.
 - An external LED on GP15 indicates connection, operation, and pause status.
 - An external pilot LED on GP16 stays on while the firmware is running.
+- A USB mode LED on GP17 stays on while USB HID is available and turns off during a BLE connection.
 
 The direction sequence starts at up after a device reboot. It advances only after BTstack accepts a report for sending.
 
@@ -27,18 +29,21 @@ Power off the Pico 2 W before wiring. GPIO numbers differ from the physical head
 | Status LED | GP15 | 20 | GP15 → 330 Ω resistor → LED anode (long leg); connect the cathode (short leg) to GND on physical pin 18 |
 | Momentary normally-open button | GP14 | 19 | Connect between GP14 and GND on physical pin 18 |
 | Pilot LED | GP16 | 21 | GP16 → 330 Ω resistor → LED anode (long leg); connect the cathode (short leg) to GND on physical pin 23 |
+| USB mode LED | GP17 | 22 | GP17 → 330 Ω resistor → LED anode (long leg); connect the cathode (short leg) to common GND |
 | Common ground | — | 18 | Shared by the LED and button |
 
 Connect pilot LED ground (physical pin 23) to the same common ground as the status LED and button (physical pin 18). Use a 330 Ω series resistor for each LED. The pilot LED stays on even while mouse movement is paused.
 
+The USB mode LED on GP17 stays on while USB HID is available and turns off while BLE is connected. Wire it through its own 330 Ω series resistor to common ground (physical pin 18 or 23).
+
 The button uses the internal pull-up, so no external resistor is needed. Each press toggles pause/resume. The status LED turns off while paused. Resuming restarts the 60-second delay when HID notifications are enabled. The device starts active after power-up and does not persist the paused state.
 
-The LED is off while disconnected, blinks quickly (about four times per second) while connected and waiting for HID notifications, blinks slowly (one short pulse every two seconds) while operating, and is off while paused.
+The LED is off while mouse movement is paused. It blinks slowly (one short pulse every two seconds) when USB HID is ready or BLE HID notifications are active, and blinks quickly (about four times per second) while connected over BLE and waiting for HID notifications. It is off when neither USB nor BLE is connected.
 
 ## Hardware and software
 
 - Raspberry Pi Pico 2 W
-- A USB data cable for programming and optional serial logs
+- A USB data cable for programming, USB mouse operation, and serial logs
 - A computer with Bluetooth Low Energy support
 - Raspberry Pi Pico SDK 2.2.0, CMake, Ninja, Python 3, Git, and an Arm GNU Toolchain
 - Rust 1.85 or later and the `thumbv8m.main-none-eabi` target (Rust build only)
@@ -94,11 +99,11 @@ The report interval can be changed for either build with `-DDUMMYMOUSE_REPORT_IN
 3. Copy the UF2 for the selected build to the mounted `RP2350` drive:
    - C build: `build/dummymouse.uf2`
    - Rust build: `build-rust/dummymouse.uf2`
-4. The Pico reboots and starts advertising as `DummyMouse`.
+4. The Pico reboots and starts BLE advertising. While BLE is disconnected, it is also available as a USB mouse.
 
 ## Pair with a computer
 
-Open the computer's Bluetooth settings, add a Bluetooth device, and select `DummyMouse`. Complete the Just Works pairing prompt if shown. Once the host connects and enables HID input notifications, the first movement is sent one minute later.
+For BLE, open the computer's Bluetooth settings, add a Bluetooth device, and select `DummyMouse`. Complete the Just Works pairing prompt if shown. Once the host connects and enables HID input notifications, the first movement is sent one minute later. With no BLE connection, connect the Pico to the PC using a USB data cable and it works as a USB mouse. USB and BLE never send mouse reports at the same time.
 
 If a previously paired copy of the device reports a driver error after firmware changes, remove `DummyMouse` from the host's Bluetooth settings and pair it again. This clears the host's cached GATT information.
 
